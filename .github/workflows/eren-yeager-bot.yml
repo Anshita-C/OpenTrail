@@ -1,0 +1,178 @@
+name: Eren Yeager
+
+on:
+  pull_request_target:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: write
+
+jobs:
+  pr-pre-check:
+    name: Eren Yeager — PR Pre-Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run Eren Yeager PR pre-checks
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const pr = context.payload.pull_request;
+            const prNumber = pr.number;
+            const author = pr.user.login;
+            const isMaintainer = ["OWNER", "MEMBER", "COLLABORATOR"].includes(
+              pr.author_association
+            );
+            const errors = [];
+
+            // 1. Linked issue check
+            const body = pr.body || "";
+            const issueMatch = body.match(/(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)/i);
+            let linkedIssue = null;
+
+            if (!issueMatch) {
+              errors.push(
+                "Missing linked issue: Add `Closes #<number>` (or `Fixes #<number>`) to your PR description."
+              );
+            } else {
+              const issueNumber = Number(issueMatch[1]);
+              try {
+                const { data } = await github.rest.issues.get({
+                  owner,
+                  repo,
+                  issue_number: issueNumber
+                });
+                if (data.pull_request) {
+                  errors.push(
+                    `Invalid issue link \`#${issueNumber}\`: that is a pull request, not an issue. Add \`Closes #<number>\` referencing an open issue to your PR description.`
+                  );
+                } else if (data.state !== "open") {
+                  errors.push(
+                    `Linked issue #${issueNumber} is \`${data.state}\`: Update your PR description with \`Closes #<number>\` for an open issue, or ask a maintainer to reopen #${issueNumber}.`
+                  );
+                } else {
+                  linkedIssue = data;
+                }
+              } catch (err) {
+                if (err.status === 404 || err.status === 410) {
+                  errors.push(
+                    `Linked issue #${issueNumber} does not exist in \`${owner}/${repo}\`: Update \`Closes #<number>\` in your PR description with a valid open issue number.`
+                  );
+                } else {
+                  throw err;
+                }
+              }
+            }
+
+            // 2. Claim check (non-maintainers only)
+            if (!isMaintainer && linkedIssue) {
+              const labels = new Set((linkedIssue.labels || []).map((l) => l.name.toLowerCase()));
+              const assignees = linkedIssue.assignees || [];
+              if ((labels.has("available") || labels.has("claimed")) && assignees.length > 0) {
+                const isAssigned = assignees.some(
+                  (a) => a.login.toLowerCase() === author.toLowerCase()
+                );
+                if (!isAssigned) {
+                  const assignedList = assignees.map((a) => `@${a.login}`).join(", ");
+                  errors.push(
+                    `Issue #${linkedIssue.number} is assigned to ${assignedList}: Comment \`/claim\` on an \`available\` issue or coordinate with the assignee before opening a PR.`
+                  );
+                }
+              }
+            }
+
+            // Fetch changed files via pagination for checks 3 & 4
+            const files = await github.paginate(github.rest.pulls.listFiles, {
+              owner,
+              repo,
+              pull_number: prNumber,
+              per_page: 100
+            });
+
+            // 3. No manual generated/ edits
+            const generatedFiles = files
+              .map((f) => f.filename)
+              .filter((filename) => filename.startsWith("generated/"));
+
+            if (generatedFiles.length > 0) {
+              const formattedFiles = generatedFiles.map((f) => `\`${f}\``).join(", ");
+              errors.push(
+                `Manual edits in \`generated/\` are not allowed (${formattedFiles}): Run \`git checkout -- generated/\` (or \`git checkout origin/${pr.base.ref} -- generated/\` if already committed), commit, and push again.`
+              );
+            }
+
+            // 4. Contributor ownership (non-maintainers only)
+            if (!isMaintainer) {
+              const contributorPattern = /^(?:content\/)?contributors\/([^/]+)\.json$/i;
+              const mismatchedFiles = [];
+
+              for (const file of files) {
+                for (const candidate of [file.filename, file.previous_filename].filter(Boolean)) {
+                  const match = candidate.match(contributorPattern);
+                  if (match && match[1].toLowerCase() !== author.toLowerCase()) {
+                    mismatchedFiles.push(candidate);
+                  }
+                }
+              }
+
+              if (mismatchedFiles.length > 0) {
+                const uniqueFiles = [...new Set(mismatchedFiles)]
+                  .map((f) => `\`${f}\``)
+                  .join(", ");
+                errors.push(
+                  `Contributor profile ownership mismatch (${uniqueFiles}): Non-maintainers may only modify \`content/contributors/${author}.json\`. Rename or revert those file(s) and push again.`
+                );
+              }
+            }
+
+            // Post or update a single sticky comment
+            const marker = "<!-- eren-yeager-pr-bot -->";
+            const header = "### ⚔️ Eren Yeager — PR Check";
+            const bodyLines = [marker, header, ""];
+
+            if (errors.length > 0) {
+              bodyLines.push(
+                `@${author}, please resolve the following check(s) before this PR can be reviewed:`,
+                "",
+                ...errors.map((err, idx) => `${idx + 1}. ${err}`),
+                "",
+                "This comment will update automatically after you push fixes or edit the PR description."
+              );
+            } else {
+              bodyLines.push(
+                `All pre-checks passed for @${author}. This PR is ready for maintainer review.`
+              );
+            }
+
+            const commentBody = bodyLines.join("\n");
+            const existingComments = await github.paginate(github.rest.issues.listComments, {
+              owner,
+              repo,
+              issue_number: prNumber,
+              per_page: 100
+            });
+            const stickyComment = existingComments.find(
+              (c) => typeof c.body === "string" && c.body.includes(marker)
+            );
+
+            if (stickyComment) {
+              await github.rest.issues.updateComment({
+                owner,
+                repo,
+                comment_id: stickyComment.id,
+                body: commentBody
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number: prNumber,
+                body: commentBody
+              });
+            }
+
+            if (errors.length > 0) {
+              core.setFailed(`Eren Yeager PR Pre-Check failed with ${errors.length} error(s).`);
+            }
