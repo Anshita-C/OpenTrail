@@ -1,3 +1,4 @@
+
 {
   "id": "git-basics-005",
   "track": "git-basics",
@@ -10,7 +11,7 @@
     {
       "instruction": "Run git status on a clean repository before making any changes.",
       "command": "git status",
-      "explain": "When your working tree and staging index match the repository state, git status reports your current branch and says \"nothing to commit, working tree clean\"."
+      "explain": "Since the prerequisite only runs git init and creates no commits, git status may initially report \"No commits yet\" and \"nothing to commit (create/copy files and use \\\"git add\\\" to track)\". After at least one commit exists, a clean repository reports \"nothing to commit, working tree clean\"."
     },
     {
       "instruction": "Create a new notes.txt file in your working tree.",
@@ -20,7 +21,7 @@
     {
       "instruction": "Run git status to inspect how Git reports the untracked file.",
       "command": "git status",
-      "explain": "notes.txt appears under \"Untracked files\". That section lists files present in your working tree that do not exist in the staging index or commit history."
+      "explain": "notes.txt appears under \"Untracked files\". That section lists files present in your working tree but absent from the current staging index. A file may have appeared in earlier commits and still become untracked if it is deleted and later recreated."
     },
     {
       "instruction": "Stage notes.txt to add it to the staging index.",
